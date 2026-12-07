@@ -1,0 +1,14 @@
+{
+ "files": [
+  "models/value_v2.json",
+  "src/trapmouse/__init__.py",
+  "src/trapmouse/endgame.py",
+  "src/trapmouse/exact.py",
+  "src/trapmouse/features.py",
+  "src/trapmouse/game.py",
+  "src/trapmouse/policies.py",
+  "src/trapmouse/search.py",
+  "src/trapmouse/trap_env.py",
+  "webgame.py"
+ ]
+}

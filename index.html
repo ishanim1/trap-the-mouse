@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trap The Mouse</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='8' cy='8' r='6' fill='%23bc6c25'/%3E%3Ccircle cx='24' cy='8' r='6' fill='%23bc6c25'/%3E%3Ccircle cx='16' cy='18' r='12' fill='%23f4a259'/%3E%3C/svg%3E">
+<meta name="description" content="Block hexes to trap the mouse before it reaches the edge of the board.">
+<style>
+  :root {
+    --bg: #1e2430; --panel: #2a3342; --border: #3a4656; --text: #e8eef2; --muted: #9aa8b6;
+    --button: #334155; --button-hover: #3f5068; --hint: #27ae60; --win: #27ae60; --lose: #e05a47;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.4 Helvetica, Arial, sans-serif;
+  }
+  main {
+    display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start;
+    gap: 8px 24px; padding: 12px 16px; max-width: 1080px; margin: 0 auto;
+  }
+  #board-wrap { position: relative; flex: 0 1 680px; min-width: 0; }
+  canvas { display: block; width: 100%; height: auto; touch-action: manipulation; }
+  #banner {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    display: none; flex-direction: column; align-items: center; gap: 8px;
+    width: min(340px, 92%); padding: 18px 16px; text-align: center;
+    background: var(--panel); border: 3px solid var(--win);
+  }
+  #banner.lost { border-color: var(--lose); }
+  #banner-title { font-size: 24px; font-weight: bold; color: var(--win); }
+  #banner.lost #banner-title { color: var(--lose); }
+  #banner-buttons { display: flex; gap: 8px; margin-top: 6px; white-space: nowrap; }
+  #side { flex: 1 1 280px; max-width: 340px; padding-top: 14px; }
+  h1 { font-size: 26px; margin: 0 0 14px; }
+  fieldset { border: 1px solid var(--border); border-radius: 4px; margin: 0; padding: 6px 12px 10px; }
+  legend { color: var(--muted); font-size: 13px; font-weight: bold; padding: 0 4px; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  input[type=range] { flex: 1; min-width: 0; accent-color: #5b7aa0; }
+  #skill-value { font: 13px Menlo, Consolas, monospace; white-space: nowrap; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .buttons { display: flex; gap: 8px; margin: 14px 0 8px; }
+  button {
+    background: var(--button); color: var(--text); border: 1px solid var(--border);
+    border-radius: 4px; padding: 7px 14px; font: inherit; cursor: pointer;
+  }
+  button:hover:not(:disabled) { background: var(--button-hover); }
+  button:disabled { color: #5d6b7a; background: #262e3b; cursor: default; }
+  kbd { color: var(--muted); font: inherit; margin-left: 6px; }
+  #hint-note { min-height: 2.8em; margin: 0 0 8px; }
+  #tally { margin: 0; }
+  @media (max-width: 720px) {
+    main { padding: 8px 16px; }
+    #side { max-width: none; padding-top: 0; }
+    h1 { font-size: 22px; margin-bottom: 8px; }
+    kbd { display: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div id="board-wrap">
+    <canvas id="board" width="680" height="640" aria-label="Game board"></canvas>
+    <div id="banner" role="status">
+      <div id="banner-title"></div>
+      <div id="banner-moves" class="muted"></div>
+      <div id="banner-buttons">
+        <button id="again">Play again</button>
+        <button id="show-board">Show board</button>
+      </div>
+    </div>
+  </div>
+  <div id="side">
+    <h1>Trap The Mouse</h1>
+    <fieldset>
+      <legend>Mouse skill</legend>
+      <div class="row">
+        <input id="skill" type="range" min="0" max="100" step="5" aria-label="Mouse skill">
+        <span id="skill-value"></span>
+      </div>
+      <div class="muted">Left: moves at random. Right: always takes the shortest way out.</div>
+    </fieldset>
+    <div class="buttons">
+      <button id="hint" disabled>Hint<kbd>H</kbd></button>
+      <button id="new" disabled>New game<kbd>N</kbd></button>
+    </div>
+    <p id="hint-note" class="muted">Loading the game…</p>
+    <p id="tally" class="muted"></p>
+  </div>
+</main>
+
+<script>
+"use strict";
+const BOARD_W = 680, BOARD_H = 640, MARGIN = 24, MAX_R = 48, ANIM_MS = 160;
+const SIZES = [5, 7, 11];
+const COL = {
+  bg: "#1e2430", free: "#d9e4ec", freeEdge: "#b4c7d6",
+  outline: "#9fb3c2", hover: "#a9d6e5", block: "#3a506b", blockTop: "#5b7aa0",
+  blockShadow: "#24344a", last: "#f4a259", mouse: "#f4a259", mouseDark: "#bc6c25",
+  trail: "#bc6c25", hint: "#27ae60",
+};
+
+// ---------------------------------------------------------------- options (?size=5&eps=0.2&seed=3)
+const params = new URLSearchParams(location.search);
+const sizeParam = Number(params.get("size"));
+const SIZE = SIZES.includes(sizeParam) ? sizeParam : 11;
+const seedParam = params.get("seed");
+const SEED = seedParam !== null && Number.isInteger(Number(seedParam)) ? Number(seedParam) : null;
+const epsParam = Number(params.get("eps"));
+const startEps = params.get("eps") !== null && epsParam >= 0 && epsParam <= 1 ? epsParam : 0;
+
+// ---------------------------------------------------------------- engine (Python in a worker)
+const worker = new Worker("worker.js");
+const pending = new Map();
+let nextId = 1;
+function engine(fn, ...args) {
+  return new Promise((resolve, reject) => {
+    pending.set(nextId, { resolve, reject });
+    worker.postMessage({ id: nextId++, fn, args });
+  });
+}
+worker.onmessage = (e) => {
+  const msg = e.data;
+  if ("ready" in msg) {
+    if (msg.ready) newGame(); else fail(msg.error);
+    return;
+  }
+  const p = pending.get(msg.id);
+  pending.delete(msg.id);
+  if ("error" in msg) p.reject(new Error(msg.error)); else p.resolve(msg.result);
+};
+worker.onerror = (e) => fail(e.message);
+
+// ---------------------------------------------------------------- state
+const $ = (id) => document.getElementById(id);
+const canvas = $("board"), ctx = canvas.getContext("2d");
+const game = {
+  ready: false, busy: true, blocked: new Set(), mouse: null, done: false, winner: null,
+  moves: 0, lastBlock: null, prevMouse: null, hint: null, hover: null, bannerHidden: false,
+  eps: Math.round(startEps * 20) / 20, mouseXY: null, note: "",
+};
+const tally = { player: 0, mouse: 0 };
+
+// Board geometry: odd rows are shifted half a cell to the right.
+const R = Math.min(MAX_R, (BOARD_W - 2 * MARGIN) / (Math.sqrt(3) * (SIZE + 0.5)),
+                   (BOARD_H - 2 * MARGIN) / (1.5 * (SIZE - 1) + 2));
+const W = Math.sqrt(3) * R;
+const OX = (BOARD_W - W * (SIZE + 0.5)) / 2, OY = (BOARD_H - (1.5 * R * (SIZE - 1) + 2 * R)) / 2;
+const centers = [], isEdge = [];
+for (let i = 0; i < SIZE * SIZE; i++) {
+  const r = Math.floor(i / SIZE), c = i % SIZE;
+  centers.push([OX + W / 2 + c * W + (r % 2 ? W / 2 : 0), OY + R + r * 1.5 * R]);
+  isEdge.push(r === 0 || c === 0 || r === SIZE - 1 || c === SIZE - 1);
+}
+
+function fail(message) {
+  game.busy = true;
+  $("hint").disabled = $("new").disabled = true;
+  $("hint-note").textContent = "The game could not load. Reload the page to try again. (" + message + ")";
+}
+
+// ---------------------------------------------------------------- game flow
+const live = () => game.ready && !game.done && !game.busy;
+const playable = (i) => live() && i !== null && i !== game.mouse && !game.blocked.has(i);
+
+async function newGame() {
+  if (game.ready && game.busy) return;
+  game.busy = true;
+  try {
+    const s = await engine("new", SIZE, SEED);
+    Object.assign(game, {
+      ready: true, blocked: new Set(s.blocked), mouse: s.mouse, done: false, winner: null, moves: 0,
+      lastBlock: null, prevMouse: null, hint: null, bannerHidden: false, mouseXY: centers[s.mouse],
+      note: "",
+    });
+  } catch (err) { return fail(err.message); }
+  game.busy = false;
+  refresh();
+}
+
+async function play(action) {
+  if (!playable(action)) return;
+  game.busy = true;
+  game.hint = null;
+  game.note = "";
+  game.blocked.add(action);          // show the block at once; the mouse is still on its old cell
+  game.lastBlock = action;
+  game.moves += 1;
+  refresh();
+  let s;
+  try { s = await engine("play", action, game.eps); } catch (err) { return fail(err.message); }
+  const from = centers[game.mouse], to = centers[s.mouse];
+  game.prevMouse = s.mouse !== game.mouse ? game.mouse : null;
+  game.mouse = s.mouse;
+  const start = performance.now();
+  const step = (now) => {
+    let t = Math.min(1, (now - start) / ANIM_MS);
+    t = t * t * (3 - 2 * t);           // ease in and out
+    game.mouseXY = [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
+    if (t < 1) { draw(); requestAnimationFrame(step); return; }
+    game.busy = false;
+    if (s.done) {
+      game.done = true;
+      game.winner = s.winner;
+      tally[s.winner] += 1;
+    }
+    refresh();
+  };
+  requestAnimationFrame(step);
+}
+
+async function toggleHint() {
+  if (!live()) return;
+  if (game.hint) { game.hint = null; game.note = ""; refresh(); return; }
+  game.busy = true;
+  game.note = "Working out the best block…";
+  refresh();
+  const eps = game.eps;
+  let h = null;
+  try { h = await engine("hint", eps); } catch (err) { h = { cells: [], kind: "error" }; }
+  game.busy = false;
+  if (eps === game.eps) {              // else the slider moved meanwhile
+    game.hint = h;
+    game.note = hintText(h);
+  } else game.note = "";
+  refresh();
+}
+
+function hintText(h) {
+  if (h.kind === "error" || !h.cells.length) return "No hint available for this position.";
+  const what = h.cells.length === 1 ? "block" : h.cells.length + " blocks (tied)";
+  if (h.kind === "finish") return `Green: fastest way to finish, ${what}. The mouse is enclosed, so you have won.`;
+  if (h.kind === "exact") {
+    return `Green: optimal ${what}. Best play wins ${Math.round(h.win * 100)}% of the time from here.`;
+  }
+  return `Green: best ${what} found by search. Position too large to solve exactly.`;
+}
+
+function setSkill(percent) {
+  const eps = Math.round((100 - percent) / 5) / 20;
+  $("skill-value").textContent = `${Math.round((1 - eps) * 100)}%  (ε = ${eps.toFixed(2)})`;
+  if (eps !== game.eps) {
+    game.eps = eps;
+    game.hint = null;                  // the best block depends on the mouse
+    if (!game.busy) game.note = "";
+    if (game.ready) refresh();
+  }
+}
+
+// ---------------------------------------------------------------- drawing
+function hexPath(x, y, rad) {
+  ctx.beginPath();
+  for (let k = 0; k < 6; k++) {
+    const a = (Math.PI / 180) * (60 * k - 90);
+    ctx.lineTo(x + rad * Math.cos(a), y + rad * Math.sin(a));
+  }
+  ctx.closePath();
+}
+
+function ellipse(x0, y0, x1, y1, fill, stroke, width) {
+  ctx.beginPath();
+  ctx.ellipse((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2, 0, 0, 2 * Math.PI);
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.stroke(); }
+}
+
+function drawMouse(x, y) {
+  const s = R / 26;
+  for (const dx of [-9, 9]) ellipse(x + (dx - 6) * s, y - 17 * s, x + (dx + 6) * s, y - 5 * s, COL.mouseDark);
+  ellipse(x - 13 * s, y - 12 * s, x + 13 * s, y + 14 * s, COL.mouse, COL.mouseDark, 2);
+  for (const dx of [-5, 5]) ellipse(x + (dx - 2) * s, y - 3 * s, x + (dx + 2) * s, y + 1 * s, COL.bg);
+  ellipse(x - 2 * s, y + 4 * s, x + 2 * s, y + 8 * s, "#7f3b08");
+}
+
+function draw() {
+  ctx.setTransform(canvas.width / BOARD_W, 0, 0, canvas.height / BOARD_H, 0, 0);
+  ctx.fillStyle = COL.bg;
+  ctx.fillRect(0, 0, BOARD_W, BOARD_H);
+  if (!game.ready) return;
+  const best = game.hint && live() ? new Set(game.hint.cells) : new Set();
+  centers.forEach(([x, y], i) => {
+    const blocked = game.blocked.has(i);
+    if (blocked) {
+      hexPath(x, y + R * 0.15, R - 2);
+      ctx.fillStyle = COL.blockShadow; ctx.fill();
+    }
+    hexPath(x, y, R - 2);
+    if (blocked) {
+      ctx.fillStyle = COL.block; ctx.fill();
+      ctx.strokeStyle = i === game.lastBlock ? COL.last : COL.blockTop; ctx.lineWidth = 2; ctx.stroke();
+      hexPath(x, y, R * 0.55);
+      ctx.fillStyle = COL.blockTop; ctx.fill();
+      return;
+    }
+    ctx.fillStyle = i === game.hover && playable(i) ? COL.hover : (isEdge[i] ? COL.freeEdge : COL.free);
+    ctx.fill();
+    ctx.strokeStyle = COL.outline; ctx.lineWidth = 1; ctx.stroke();
+    if (best.has(i)) {
+      hexPath(x, y, R - 5);
+      ctx.strokeStyle = COL.hint; ctx.lineWidth = 4; ctx.stroke();
+    }
+    if (i === game.prevMouse && i !== game.mouse) {
+      ellipse(x - R * 0.2, y - R * 0.2, x + R * 0.2, y + R * 0.2, null, COL.trail, 2);
+    }
+  });
+  drawMouse(...game.mouseXY);
+}
+
+function refresh() {
+  draw();
+  const banner = game.done && !game.bannerHidden;
+  $("banner").style.display = banner ? "flex" : "none";
+  if (banner) {
+    $("banner").classList.toggle("lost", game.winner !== "player");
+    $("banner-title").textContent = game.winner === "player" ? "Trapped!" : "The mouse escaped";
+    $("banner-moves").textContent = `${game.moves} blocks placed`;
+  }
+  $("hint").disabled = !live();
+  $("new").disabled = !game.ready || game.busy;
+  $("hint-note").textContent = game.note;
+  $("tally").textContent = `Wins ${tally.player}  ·  Losses ${tally.mouse}`;
+  canvas.style.cursor = playable(game.hover) ? "pointer" : "default";
+}
+
+function fitCanvas() {                 // keep the drawing sharp on high-density screens
+  const scale = Math.min(window.devicePixelRatio || 1, 3);
+  canvas.width = BOARD_W * scale;
+  canvas.height = BOARD_H * scale;
+  draw();
+}
+
+// ---------------------------------------------------------------- input
+function cellAt(e) {
+  const box = canvas.getBoundingClientRect();
+  const x = (e.clientX - box.left) * BOARD_W / box.width, y = (e.clientY - box.top) * BOARD_H / box.height;
+  for (let i = 0; i < centers.length; i++) {
+    const dx = Math.abs(x - centers[i][0]), dy = Math.abs(y - centers[i][1]);
+    if (dx <= W / 2 && dy <= R - dx / Math.sqrt(3)) return i;
+  }
+  return null;
+}
+function setHover(i) {
+  if (i !== game.hover) { game.hover = i; if (game.ready) refresh(); }
+}
+canvas.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") setHover(cellAt(e)); });
+canvas.addEventListener("pointerleave", () => setHover(null));
+canvas.addEventListener("click", (e) => play(cellAt(e)));
+$("hint").addEventListener("click", toggleHint);
+$("new").addEventListener("click", newGame);
+$("again").addEventListener("click", newGame);
+$("show-board").addEventListener("click", () => { game.bannerHidden = true; refresh(); });
+$("skill").addEventListener("input", (e) => setSkill(Number(e.target.value)));
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const key = e.key.toLowerCase();
+  if (key === "n") newGame(); else if (key === "h") toggleHint();
+});
+window.addEventListener("resize", fitCanvas);
+
+$("skill").value = String(Math.round((1 - game.eps) * 100));
+$("skill-value").textContent = `${Math.round((1 - game.eps) * 100)}%  (ε = ${game.eps.toFixed(2)})`;
+$("tally").textContent = "Wins 0  ·  Losses 0";
+fitCanvas();
+</script>
+</body>
+</html>
